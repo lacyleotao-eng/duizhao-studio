@@ -61,19 +61,28 @@ main.solo{grid-template-columns:1fr;max-width:780px}h2{overflow-wrap:anywhere}.p
 const hexKey=location.hash.slice(1)
 if(!/^[a-f0-9]{64}$/i.test(hexKey))throw Error('链接缺少访问密钥，请向分享者索取完整链接。')
 const cryptoKey=await crypto.subtle.importKey('raw',Uint8Array.from(hexKey.match(/../g),x=>parseInt(x,16)),{name:'AES-GCM'},false,['decrypt'])
+const liveAPI39='https://api.github.com/repos/lacyleotao-eng/duizhao-studio/contents/v/'+location.pathname.split('/v/')[1].split('/')[0]+'/manifest.bin?ref=main&ts='
 const duizhaoLive39='https://raw.githubusercontent.com/lacyleotao-eng/duizhao-studio/main/v/'+location.pathname.split('/v/')[1].split('/')[0]+'/'
 async function unpack(path,manifest=false){
  const direct=duizhaoLive39+path.slice(2)
- const load=async url=>{
- const res=await fetch(url,{cache:manifest?'no-store':'default',referrerPolicy:'no-referrer',credentials:'omit',signal:AbortSignal.timeout(manifest?4000:15000)})
+ const load=async (url,headers={})=>{
+ const res=await fetch(url,{headers,cache:manifest?'no-store':'default',referrerPolicy:'no-referrer',credentials:'omit',signal:AbortSignal.timeout(manifest?4000:15000)})
  if(!res.ok)throw Error('内容暂时无法加载')
  const bytes=new Uint8Array(await res.arrayBuffer())
  if(bytes.length<29)throw Error('内容格式错误')
  return crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(0,12)},cryptoKey,bytes.slice(12))
 }
- try{return await load(manifest?direct:path)}
- catch{return load(manifest?path:direct)}
+ if(manifest){
+  if(Date.now()>apiAfter){
+   apiAfter=Date.now()+90000
+   try{return await load(liveAPI39+Date.now(),{Accept:'application/vnd.github.raw+json'})}catch{}
+  }
+  return load(path)
+ }
+ try{return await load(path)}catch{return load(direct)}
+
 }
+let apiAfter=0
 async function loadManifest(){return JSON.parse(new TextDecoder().decode(await unpack('./manifest.bin?ts='+Date.now(),true)))}
 async function setImage(img,path){
  try{
@@ -284,6 +293,6 @@ async function checkUpdate(){
  const i=pages.findIndex(p=>p.id===oldId);drafts={};show(i<0?0:i);drafts=moved
  }catch{}finally{checking=false}
 }
-setInterval(checkUpdate,10000);window.addEventListener('focus',checkUpdate);document.addEventListener('visibilitychange',checkUpdate)
+setInterval(checkUpdate,10000);window.addEventListener('focus',()=>{apiAfter=0;checkUpdate()});document.addEventListener('visibilitychange',checkUpdate)
 })().catch(()=>{document.body.replaceChildren();let p=document.createElement('p');p.style.cssText='margin:3rem;font:18px system-ui';p.textContent='无法打开演示稿。请确认分享链接完整，或联系分享者。';document.body.append(p)})
 </script></body></html>
