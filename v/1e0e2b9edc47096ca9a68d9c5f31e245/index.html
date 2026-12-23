@@ -146,6 +146,8 @@ function pump(){
  }
 }
 function pathFor(id,k=0){
+ const exact=deck.lossless?.[id]
+ if(exact)return exact.webp?'./webp/'+id+'.bin':exact.optimized?'./exact/'+id+'.bin':'./assets/'+id+'.bin'
  return deck.previews?.[id]?.fast?'./fast/'+id+'/'+k+'.bin':deck.previews?.[id]?.parts?.length?'./tiles/'+id+'/'+k+'.bin':'./assets/'+id+'.bin'
 }
 function poster(f,id,preview){
@@ -241,7 +243,8 @@ function show(i){
  if(deck.lossless?.[id]){
  const info=deck.lossless[id]
  f.style.aspectRatio=info.w+'/'+info.h
- if(preview)poster(f,id,preview)
+ if(info.tiny){f.style.backgroundImage='url('+info.tiny+')';f.style.backgroundSize='100% 100%'}
+ else if(preview)poster(f,id,preview)
  const img=make('img')
  img.alt=p.labels[j];img.draggable=false;img.decoding='async'
  img.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:fill'
