@@ -65,9 +65,10 @@ const slug=location.pathname.split('/v/')[1].split('/')[0]
 const liveAPI39='https://api.github.com/repos/lacyleotao-eng/duizhao-studio/contents/v/'+slug+'/manifest.bin?ref=main&ts='
 const rawBase='https://raw.githubusercontent.com/lacyleotao-eng/duizhao-studio/main/v/'+slug+'/'
 const memory=new Map(),inflight=new Map()
+let apiAfter=0
 let cachePromise
 function disk(){
- if(!cachePromise)cachePromise=globalThis.caches?.open('duizhao-images-v40').catch(()=>null)||Promise.resolve(null)
+ if(!cachePromise)cachePromise=Promise.resolve().then(()=>globalThis.caches?.open('duizhao-images-v40')).catch(()=>null)
  return cachePromise
 }
 async function fetchBytes(url,headers={},timeout=5000){
@@ -97,7 +98,11 @@ async function unpack(path,manifest=false){
    return plain
   }
   // Both hosts serve the same encrypted, content addressed image.
-  return Promise.any([get(path),new Promise((resolve,reject)=>setTimeout(()=>get(rawBase+id).then(resolve,reject),650))])
+  let timer
+  const backup=new Promise((resolve,reject)=>{
+   timer=setTimeout(()=>get(rawBase+id).then(resolve,reject),650)
+  })
+  try{return await Promise.any([get(path),backup])}finally{clearTimeout(timer)}
  })()
  inflight.set(id,job)
  try{
@@ -114,7 +119,7 @@ async function setImage(img,path){
  try{
   const bytes=await unpack(path)
   if(!img.isConnected&&img.dataset.detached!=='yes')return
-  const url=URL.createObjectURL(new Blob([bytes],{type:'image/jpeg'}))
+  const url=URL.createObjectURL(new Blob([bytes]))
   const release=()=>URL.revokeObjectURL(url)
   img.addEventListener('load',release,{once:true})
   img.addEventListener('error',release,{once:true})
@@ -333,5 +338,5 @@ async function checkUpdate(){
  }catch{}finally{checking=false}
 }
 setInterval(checkUpdate,10000);window.addEventListener('focus',()=>{apiAfter=0;checkUpdate()});document.addEventListener('visibilitychange',checkUpdate)
-})().catch(()=>{document.body.replaceChildren();let p=document.createElement('p');p.style.cssText='margin:3rem;font:18px system-ui';p.textContent='无法打开演示稿。请确认分享链接完整，或联系分享者。';document.body.append(p)})
+})().catch(error=>{console.error('查看页加载失败',error.name,error.message);document.body.replaceChildren();let p=document.createElement('p');p.style.cssText='margin:3rem;font:18px system-ui';p.textContent=error.message.includes('访问密钥')?'请打开包含 # 后全部内容的完整分享链接。':'演示稿加载失败，请重试。';const retry=document.createElement('button');retry.textContent='重新加载';retry.onclick=()=>location.reload();p.append(retry);document.body.append(p)})
 </script></body></html>
