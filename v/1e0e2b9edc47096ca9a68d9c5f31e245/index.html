@@ -61,37 +61,65 @@ main.solo{grid-template-columns:1fr;max-width:780px}h2{overflow-wrap:anywhere}.p
 const hexKey=location.hash.slice(1)
 if(!/^[a-f0-9]{64}$/i.test(hexKey))throw Error('链接缺少访问密钥，请向分享者索取完整链接。')
 const cryptoKey=await crypto.subtle.importKey('raw',Uint8Array.from(hexKey.match(/../g),x=>parseInt(x,16)),{name:'AES-GCM'},false,['decrypt'])
-const liveAPI39='https://api.github.com/repos/lacyleotao-eng/duizhao-studio/contents/v/'+location.pathname.split('/v/')[1].split('/')[0]+'/manifest.bin?ref=main&ts='
-const duizhaoLive39='https://raw.githubusercontent.com/lacyleotao-eng/duizhao-studio/main/v/'+location.pathname.split('/v/')[1].split('/')[0]+'/'
-async function unpack(path,manifest=false){
- const direct=duizhaoLive39+path.slice(2)
- const load=async (url,headers={})=>{
- const res=await fetch(url,{headers,cache:manifest?'no-store':'default',referrerPolicy:'no-referrer',credentials:'omit',signal:AbortSignal.timeout(manifest?4000:15000)})
+const slug=location.pathname.split('/v/')[1].split('/')[0]
+const liveAPI39='https://api.github.com/repos/lacyleotao-eng/duizhao-studio/contents/v/'+slug+'/manifest.bin?ref=main&ts='
+const rawBase='https://raw.githubusercontent.com/lacyleotao-eng/duizhao-studio/main/v/'+slug+'/'
+const memory=new Map(),inflight=new Map()
+let cachePromise
+function disk(){
+ if(!cachePromise)cachePromise=globalThis.caches?.open('duizhao-images-v40').catch(()=>null)||Promise.resolve(null)
+ return cachePromise
+}
+async function fetchBytes(url,headers={},timeout=5000){
+ const res=await fetch(url,{headers,cache:'no-store',referrerPolicy:'no-referrer',credentials:'omit',signal:AbortSignal.timeout(timeout)})
  if(!res.ok)throw Error('内容暂时无法加载')
- const bytes=new Uint8Array(await res.arrayBuffer())
- if(bytes.length<29)throw Error('内容格式错误')
- return crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(0,12)},cryptoKey,bytes.slice(12))
+ return new Uint8Array(await res.arrayBuffer())
 }
- if(manifest){
-  if(Date.now()>apiAfter){
-   apiAfter=Date.now()+90000
-   try{return await load(liveAPI39+Date.now(),{Accept:'application/vnd.github.raw+json'})}catch{}
-  }
-  return load(path)
+async function unpack(path,manifest=false){
+ const decrypt=bytes=>{
+  if(bytes.length<29)throw Error('内容格式错误')
+  return crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(0,12)},cryptoKey,bytes.slice(12))
  }
- try{return await load(path)}catch{return load(direct)}
-
-}
-let apiAfter=0
-async function loadManifest(){return JSON.parse(new TextDecoder().decode(await unpack('./manifest.bin?ts='+Date.now(),true)))}
-async function setImage(img,path){
+ if(manifest){
+  if(Date.now()>apiAfter){apiAfter=Date.now()+90000;try{return await decrypt(await fetchBytes(liveAPI39+Date.now(),{Accept:'application/vnd.github.raw+json'},4000))}
+  catch{}} return decrypt(await fetchBytes('./manifest.bin?ts='+Date.now(),{},5000))
+ }
+ const id=path.startsWith('./')?path.slice(2):path
+ if(memory.has(id)){let v=memory.get(id);memory.delete(id);memory.set(id,v);return v}
+ if(inflight.has(id))return inflight.get(id)
+ const job=(async()=>{
+  const cache=await disk(),cacheKey=new URL('./cached/'+id,location.href).href
+  if(cache){
+   try{let hit=await cache.match(cacheKey);if(hit)return await decrypt(new Uint8Array(await hit.arrayBuffer()))}catch{await cache.delete(cacheKey).catch(()=>{})}
+  }
+  const get=async url=>{let bytes=await fetchBytes(url,{},7000);let plain=await decrypt(bytes)
+   if(cache)cache.put(cacheKey,new Response(bytes)).catch(()=>{})
+   return plain
+  }
+  // Both hosts serve the same encrypted, content addressed image.
+  return Promise.any([get(path),new Promise((resolve,reject)=>setTimeout(()=>get(rawBase+id).then(resolve,reject),650))])
+ })()
+ inflight.set(id,job)
  try{
- const bytes=await unpack(path),url=URL.createObjectURL(new Blob([bytes]))
- img.addEventListener('load',()=>URL.revokeObjectURL(url),{once:true})
- img.addEventListener('error',()=>URL.revokeObjectURL(url),{once:true})
- if(!img.isConnected&&img.dataset.detached!=='yes'){URL.revokeObjectURL(url);return}
- img.src=url
- }catch{img.dispatchEvent(new Event('error'))}
+  const bytes=await job
+  memory.set(id,bytes)
+  while(memory.size>32)memory.delete(memory.keys().next().value)
+  return bytes
+ }finally{inflight.delete(id)}
+}
+async function loadManifest(){return JSON.parse(new TextDecoder().decode(await unpack('./manifest.bin',true)))}
+async function setImage(img,path){
+ if(img.dataset.loading===path)return
+ img.dataset.loading=path
+ try{
+  const bytes=await unpack(path)
+  if(!img.isConnected&&img.dataset.detached!=='yes')return
+  const url=URL.createObjectURL(new Blob([bytes],{type:'image/jpeg'}))
+  const release=()=>URL.revokeObjectURL(url)
+  img.addEventListener('load',release,{once:true})
+  img.addEventListener('error',release,{once:true})
+  img.src=url
+ }catch{delete img.dataset.loading;img.dispatchEvent(new Event('error'))}
 }
 const deck=await loadManifest()
 const $=s=>document.querySelector(s),pages=deck.pages,main=$('main')
@@ -120,7 +148,7 @@ function show(i){
  if(!pages[i]){$('#num').value=index+1;return}
  tileObservers.forEach(o=>o.disconnect());tileObservers=[]
  closePanel();if(views.length)positions[index]=views.map(v=>v.scrollTop)
- index=i;let p=current()
+ index=i;queueMicrotask(()=>warmNext());let p=current()
  $('#num').value=i+1;$('#num').max=pages.length;$('#total').textContent='/ '+pages.length;$('#prev').disabled=!i;$('#next').disabled=i===pages.length-1
  $('h1').textContent=p.title;document.title=p.title||'页面对照';$('#memo').hidden=!p.desc.trim();$('#link').hidden=p.kind!=='pair'
  main.replaceChildren();main.className=p.kind==='pair'?'':'solo';views=[];expected=[null,null];loading=true
@@ -280,6 +308,17 @@ toc.onclick=e=>{if(e.clientX>toc.getBoundingClientRect().right)toc.close()}
 search.oninput=directory
 search.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();e.stopPropagation();$('#tocList button')?.click()}}
 show(0)
+let warmTimer
+function warmNext(){
+ clearTimeout(warmTimer)
+ warmTimer=setTimeout(()=>{
+  if(document.hidden)return
+  for(const id of pages[index+1]?.ids||[]){
+   unpack(deck.previews?.[id]?.parts?.length?'./tiles/'+id+'/0.bin':'./assets/'+id+'.bin').catch(()=>{})
+  }
+ },500)
+}
+warmNext()
 let checking=false
 async function checkUpdate(){
  if(document.hidden||checking||mode||toc.open)return
