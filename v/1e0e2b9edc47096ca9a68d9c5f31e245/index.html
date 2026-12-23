@@ -141,7 +141,8 @@ function sync(j){
  if(Math.abs(to.scrollTop-top)>.5){to.scrollTop=top;expected[1-j]=to.scrollTop}
 }
 function wire(){views.forEach((v,j)=>v.addEventListener('scroll',()=>{
- if(loading)return
+ if(views[j]!==v)return
+ if(loading){source=j;return}
  let value=expected[j];expected[j]=null
  if(value!==null&&Math.abs(v.scrollTop-value)<.5)return
  source=j;sync(j)
@@ -164,7 +165,7 @@ function show(i){
  p.ids.forEach((id,j)=>{
  let section=make('section'),v=make('div','view'),f=make('div','frame'),src='./assets/'+id+'.bin',preview=deck.previews?.[id]
  views.push(v)
- const ready=()=>{if(!f.isConnected)return;v.scrollTop=positions[i]?.[j]||0;if(!--count){loading=false;sync(source)}}
+ const ready=()=>{if(!f.isConnected)return;if(loading&&!v.scrollTop&&positions[i]?.[j])v.scrollTop=positions[i][j];if(!--count){loading=false;sync(source)}}
  f.onclick=e=>{if(e.target.closest('.pin'))return;let r=f.getBoundingClientRect();if(r.width&&r.height)openPanel('feedback',{j,x:Math.max(0,Math.min(1,(e.clientX-r.left)/r.width)),y:Math.max(0,Math.min(1,(e.clientY-r.top)/r.height))})}
  if(preview){
  const observer=new IntersectionObserver(entries=>{
@@ -195,7 +196,7 @@ function show(i){
  let img=make('img');img.alt=p.labels[j];img.draggable=false;img.decoding='async';img.onload=ready;img.onerror=ready;f.append(img);queueMicrotask(()=>setImage(img,src))
  }
  v.append(f);if(p.kind==='pair')section.append(make('h2','',p.labels[j]));section.append(v);main.append(section)
- });wire()
+ });wire();if(views.every(v=>v.querySelector(".tile"))){loading=false;views.forEach((v,j)=>v.scrollTop=positions[i]?.[j]||0);sync(source)}
  }
  draw()
 }
