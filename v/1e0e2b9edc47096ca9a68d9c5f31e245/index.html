@@ -44,6 +44,9 @@ main.solo{grid-template-columns:1fr;max-width:780px}h2{overflow-wrap:anywhere}.p
 .mini b{display:block;font-size:16px;color:#892939;margin-bottom:6px}
 #tocList .caption{display:flex;gap:5px;align-items:baseline;margin:9px 3px 1px;font-size:15px}
 .tile{width:100%;background:#f4f3f1;overflow:hidden}.tile img{width:100%;height:100%;object-fit:fill}
+
+.frame img{visibility:hidden}.tile{position:relative;background:transparent}
+.retry{position:absolute;top:12px;left:50%;transform:translateX(-50%);max-width:96%;white-space:normal;background:white;color:#892536}
 </style></head><body><header><div id="menuTitle"><button id="tocOpen" aria-haspopup="dialog" aria-controls="toc" aria-expanded="false"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M1 3h2m2 0h10M1 8h2m2 0h10M1 13h2m2 0h10"/></svg>目录</button><h1></h1></div><nav><button id="prev">上一页</button><input id="num" aria-label="跳转页码" type="number" min="1"><span id="total"></span><button id="next">下一页</button></nav><nav><button id="link" role="switch" aria-checked="false" title="按滚动进度同步两张图片"><i></i>长图联动</button><button id="full">全屏</button></nav></header>
 
 <dialog id="toc" aria-label="页面目录"><div class="line"><div><b>页面目录</b><small id="tocCount"></small></div><button id="tocClose">关闭</button></div><input type="search" id="tocSearch" placeholder="搜索标题或页码" aria-label="搜索标题或页码"><div id="tocList"></div></dialog>
@@ -64,68 +67,136 @@ const cryptoKey=await crypto.subtle.importKey('raw',Uint8Array.from(hexKey.match
 const slug=location.pathname.split('/v/')[1].split('/')[0]
 const liveAPI39='https://api.github.com/repos/lacyleotao-eng/duizhao-studio/contents/v/'+slug+'/manifest.bin?ref=main&ts='
 const rawBase='https://raw.githubusercontent.com/lacyleotao-eng/duizhao-studio/main/v/'+slug+'/'
+// Included inside the encrypted viewer bootstrap.
 const memory=new Map(),inflight=new Map()
-let apiAfter=0
-let cachePromise
+let apiAfter=0,cachePromise,scope=new AbortController()
 function disk(){
- if(!cachePromise)cachePromise=Promise.resolve().then(()=>globalThis.caches?.open('duizhao-images-v40')).catch(()=>null)
- return cachePromise
+ return cachePromise??=Promise.resolve().then(()=>globalThis.caches?.open('duizhao-images-v40')).catch(()=>null)
 }
-async function fetchBytes(url,headers={},timeout=5000){
- const res=await fetch(url,{headers,cache:'no-store',referrerPolicy:'no-referrer',credentials:'omit',signal:AbortSignal.timeout(timeout)})
- if(!res.ok)throw Error('内容暂时无法加载')
- return new Uint8Array(await res.arrayBuffer())
+async function fetchBytes(url,headers,timeout,signal){
+ const ctrl=new AbortController(),stop=()=>ctrl.abort()
+ const timer=setTimeout(stop,timeout)
+ signal?.addEventListener('abort',stop)
+ try{
+  if(signal?.aborted)throw new DOMException('Cancelled','AbortError')
+  const res=await fetch(url,{headers,cache:'no-store',referrerPolicy:'no-referrer',credentials:'omit',signal:ctrl.signal})
+  if(!res.ok)throw Error('HTTP '+res.status)
+  return new Uint8Array(await res.arrayBuffer())
+ }finally{clearTimeout(timer);signal?.removeEventListener('abort',stop)}
 }
-async function unpack(path,manifest=false){
- const decrypt=bytes=>{
-  if(bytes.length<29)throw Error('内容格式错误')
-  return crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(0,12)},cryptoKey,bytes.slice(12))
- }
- if(manifest){
-  if(Date.now()>apiAfter){apiAfter=Date.now()+90000;try{return await decrypt(await fetchBytes(liveAPI39+Date.now(),{Accept:'application/vnd.github.raw+json'},4000))}
-  catch{}} return decrypt(await fetchBytes('./manifest.bin?ts='+Date.now(),{},5000))
- }
- const id=path.startsWith('./')?path.slice(2):path
- if(memory.has(id)){let v=memory.get(id);memory.delete(id);memory.set(id,v);return v}
+function decrypt(bytes){
+ return crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(0,12)},cryptoKey,bytes.slice(12))
+}
+async function raceHosts(first,second,signal,delay){
+ const ctrl=new AbortController(),stop=()=>ctrl.abort()
+ if(signal?.aborted)throw new DOMException('Cancelled','AbortError')
+ signal?.addEventListener('abort',stop)
+ let timer,start
+ const fallback=new Promise(resolve=>{start=resolve;timer=setTimeout(resolve,delay)})
+ try{
+  return await Promise.any([first(ctrl.signal).catch(e=>{start();throw e}),fallback.then(()=>second(ctrl.signal))])
+ }finally{stop();start();clearTimeout(timer);signal?.removeEventListener('abort',stop)}
+}
+async function loadManifest(){
+ const now=Date.now()
+ const read=async(url,headers,s)=>JSON.parse(new TextDecoder().decode(await decrypt(await fetchBytes(url,headers,12000,s))))
+ const pages=s=>read('./manifest.bin?ts='+now,{},s)
+ const api=s=>read(liveAPI39+now,{Accept:'application/vnd.github.raw+json'},s)
+ if(now<apiAfter)return pages()
+ apiAfter=now+90000
+ return raceHosts(api,pages,null,350)
+}
+async function unpack(path,signal){
+ const id=path.slice(2)
+ if(memory.has(id)){const v=memory.get(id);memory.delete(id);memory.set(id,v);return v}
  if(inflight.has(id))return inflight.get(id)
  const job=(async()=>{
-  const cache=await disk(),cacheKey=new URL('./cached/'+id,location.href).href
+  const cache=await disk(),key=new URL('./cached/'+id,location.href).href
   if(cache){
-   try{let hit=await cache.match(cacheKey);if(hit)return await decrypt(new Uint8Array(await hit.arrayBuffer()))}catch{await cache.delete(cacheKey).catch(()=>{})}
+   try{const hit=await cache.match(key);if(hit)return await decrypt(new Uint8Array(await hit.arrayBuffer()))}
+   catch{await cache.delete(key).catch(()=>{})}
   }
-  const get=async url=>{let bytes=await fetchBytes(url,{},7000);let plain=await decrypt(bytes)
-   if(cache)cache.put(cacheKey,new Response(bytes)).catch(()=>{})
+  const get=async(url,s)=>{
+   const bytes=await fetchBytes(url,{},12000,s),plain=await decrypt(bytes)
+   if(cache)cache.put(key,new Response(bytes)).catch(()=>{})
    return plain
   }
-  // Both hosts serve the same encrypted, content addressed image.
-  let timer
-  const backup=new Promise((resolve,reject)=>{
-   timer=setTimeout(()=>get(rawBase+id).then(resolve,reject),650)
-  })
-  try{return await Promise.any([get(path),backup])}finally{clearTimeout(timer)}
+  return raceHosts(s=>get(path,s),s=>get(rawBase+id,s),signal,1500)
  })()
  inflight.set(id,job)
  try{
   const bytes=await job
   memory.set(id,bytes)
-  while(memory.size>32)memory.delete(memory.keys().next().value)
+  while(memory.size>48)memory.delete(memory.keys().next().value)
   return bytes
- }finally{inflight.delete(id)}
+ }finally{if(inflight.get(id)===job)inflight.delete(id)}
 }
-async function loadManifest(){return JSON.parse(new TextDecoder().decode(await unpack('./manifest.bin',true)))}
-async function setImage(img,path){
- if(img.dataset.loading===path)return
+let active=0
+const imageQueue=[]
+function resetImages(){
+ scope.abort();scope=new AbortController();inflight.clear();imageQueue.length=0
+}
+function pump(){
+ while(active<4&&imageQueue.length){
+  imageQueue.sort((a,b)=>a.rank()-b.rank())
+  const task=imageQueue.shift()
+  if(!task.valid())continue
+  active++
+  task.run().finally(()=>{active--;pump()})
+ }
+}
+function pathFor(id,k=0){
+ return deck.previews?.[id]?.fast?'./fast/'+id+'/'+k+'.bin':deck.previews?.[id]?.parts?.length?'./tiles/'+id+'/'+k+'.bin':'./assets/'+id+'.bin'
+}
+function poster(f,id,preview){
+ const signal=scope.signal
+ f.style.backgroundSize='100% 100%'
+ if(preview.tiny)f.style.backgroundImage='url('+preview.tiny+')'
+ if(!preview.poster)return
+ unpack('./fast/'+preview.poster+'/0.bin',signal).then(bytes=>{
+  if(!signal.aborted&&f.isConnected){
+   const tiny=JSON.parse(new TextDecoder().decode(bytes))[id]
+   if(tiny)f.style.backgroundImage='url(data:image/webp;base64,'+tiny+')'
+  }
+ }).catch(()=>{})
+}
+function setImage(img,path,backup){
+ if(img.dataset.loading||!img.isConnected)return
  img.dataset.loading=path
- try{
-  const bytes=await unpack(path)
-  if(!img.isConnected&&img.dataset.detached!=='yes')return
-  const url=URL.createObjectURL(new Blob([bytes]))
-  const release=()=>URL.revokeObjectURL(url)
-  img.addEventListener('load',release,{once:true})
-  img.addEventListener('error',release,{once:true})
-  img.src=url
- }catch{delete img.dataset.loading;img.dispatchEvent(new Event('error'))}
+ const signal=scope.signal,valid=()=>img.isConnected&&!signal.aborted
+ const rank=()=>{
+  if(img.dataset.asset)return 2
+  const r=img.getBoundingClientRect()
+  return r.bottom>0&&r.top<innerHeight?0:1
+ }
+ function attempt(n){
+  imageQueue.push({rank,valid,run:async()=>{
+   let url
+   try{
+    const bytes=await unpack(n===1&&backup?backup:path,signal)
+    if(!valid())return
+    url=URL.createObjectURL(new Blob([bytes]))
+    img.src=url
+    await img.decode()
+    if(valid())img.style.visibility='visible'
+   }catch{
+    if(!valid())return
+    img.removeAttribute('src')
+    if(n<2){setTimeout(()=>{if(valid())attempt(n+1)},n?1200:200);return}
+    delete img.dataset.loading
+    if(img.dataset.asset)return
+    const retry=document.createElement('button')
+    retry.className='retry';retry.textContent='高清图片加载失败，点击重试'
+    retry.onclick=e=>{e.stopPropagation();retry.remove();setImage(img,path,backup)}
+    img.parentNode.append(retry)
+    window.addEventListener('online',()=>{if(retry.isConnected)retry.click()},{once:true,signal})
+   }finally{if(url)URL.revokeObjectURL(url)}
+  }})
+  pump()
+ }
+ attempt(0)
 }
+
 const deck=await loadManifest()
 const $=s=>document.querySelector(s),pages=deck.pages,main=$('main')
 let index=0,views=[],point=null,mode='',drafts={},notes=[],positions={},key='review-v1-'+deck.id
@@ -152,7 +223,7 @@ window.addEventListener('resize',()=>requestAnimationFrame(()=>sync(source)))
 
 function show(i){
  if(!pages[i]){$('#num').value=index+1;return}
- tileObservers.forEach(o=>o.disconnect());tileObservers=[]
+ resetImages();tileObservers.forEach(o=>o.disconnect());tileObservers=[]
  closePanel();if(views.length)positions[index]=views.map(v=>v.scrollTop)
  index=i;queueMicrotask(()=>warmNext());let p=current()
  $('#num').value=i+1;$('#num').max=pages.length;$('#total').textContent='/ '+pages.length;$('#prev').disabled=!i;$('#next').disabled=i===pages.length-1
@@ -168,28 +239,23 @@ function show(i){
  const ready=()=>{if(!f.isConnected)return;if(loading&&!v.scrollTop&&positions[i]?.[j])v.scrollTop=positions[i][j];if(!--count){loading=false;sync(source)}}
  f.onclick=e=>{if(e.target.closest('.pin'))return;let r=f.getBoundingClientRect();if(r.width&&r.height)openPanel('feedback',{j,x:Math.max(0,Math.min(1,(e.clientX-r.left)/r.width)),y:Math.max(0,Math.min(1,(e.clientY-r.top)/r.height))})}
  if(preview){
+ poster(f,id,preview)
  const observer=new IntersectionObserver(entries=>{
  for(const entry of entries)if(entry.isIntersecting){
- const img=entry.target;observer.unobserve(img);setImage(img,img.dataset.src)
+ const img=entry.target;observer.unobserve(img);setImage(img,img.dataset.src,img.dataset.backup)
  }
- },{root:v,rootMargin:'800px 0px'})
+ },{root:v,rootMargin:'300px 0px'})
  tileObservers.push(observer)
- let fallback=false,firstReady=false
+ let firstReady=false
  const loaded=()=>{if(!firstReady){firstReady=true;ready()}}
- const recover=()=>{
- if(fallback)return
- fallback=true;observer.disconnect()
- let original=make('img');original.alt=p.labels[j];original.onload=original.onerror=loaded
- f.replaceChildren(original);setImage(original,src)
- }
  preview.parts.forEach((part,k)=>{
  const tile=make('div','tile'),img=make('img')
  tile.style.aspectRatio=part.w+'/'+part.h
  img.alt=k===0?p.labels[j]:'';img.draggable=false;img.decoding='async'
- img.dataset.src='./tiles/'+id+'/'+k+'.bin'
- img.onerror=recover
- if(k===0){img.onload=loaded;queueMicrotask(()=>setImage(img,img.dataset.src))}
- else observer.observe(img)
+ img.dataset.src=pathFor(id,k)
+ if(preview.fast)img.dataset.backup=preview.single?src:'./tiles/'+id+'/'+k+'.bin'
+ 
+ img.onload=loaded;observer.observe(img)
  tile.append(img);f.append(tile)
  })
  }else{
@@ -276,8 +342,8 @@ function directory(){
  const img=entry.target;thumbs.unobserve(img)
  const id=img.dataset.asset
  if(deck.slug){
- const src='./assets/'+id+'.bin'
- img.onerror=()=>{img.onerror=null;setImage(img,src)}
+ 
+ 
  setImage(img,'./thumb/'+id+'.bin')
  }else{img.src=document.getElementById('img'+id).textContent}
  }
@@ -318,11 +384,11 @@ let warmTimer
 function warmNext(){
  clearTimeout(warmTimer)
  warmTimer=setTimeout(()=>{
-  if(document.hidden)return
+  if(document.hidden||active||imageQueue.length||toc.open||navigator.connection?.saveData)return
   for(const id of pages[index+1]?.ids||[]){
-   unpack(deck.previews?.[id]?.parts?.length?'./tiles/'+id+'/0.bin':'./assets/'+id+'.bin').catch(()=>{})
+   unpack(pathFor(id),scope.signal).catch(()=>{})
   }
- },500)
+ },900)
 }
 warmNext()
 let checking=false
