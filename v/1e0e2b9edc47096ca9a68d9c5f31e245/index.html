@@ -75,14 +75,27 @@ function disk(){
 }
 async function fetchBytes(url,headers,timeout,signal){
  const ctrl=new AbortController(),stop=()=>ctrl.abort()
- const timer=setTimeout(stop,timeout)
+ const idleLimit=Math.min(timeout,15000)
+ let idle=setTimeout(stop,idleLimit)
+ const total=setTimeout(stop,timeout)
  signal?.addEventListener('abort',stop)
  try{
   if(signal?.aborted)throw new DOMException('Cancelled','AbortError')
   const res=await fetch(url,{headers,cache:'no-store',referrerPolicy:'no-referrer',credentials:'omit',signal:ctrl.signal})
   if(!res.ok)throw Error('HTTP '+res.status)
-  return new Uint8Array(await res.arrayBuffer())
- }finally{clearTimeout(timer);signal?.removeEventListener('abort',stop)}
+  if(!res.body)return new Uint8Array(await res.arrayBuffer())
+  const reader=res.body.getReader(),parts=[]
+  let length=0
+  for(;;){
+   clearTimeout(idle);idle=setTimeout(stop,idleLimit)
+   const {done,value}=await reader.read()
+   if(done)break
+   parts.push(value);length+=value.length
+  }
+  const bytes=new Uint8Array(length);let offset=0
+  for(const part of parts){bytes.set(part,offset);offset+=part.length}
+  return bytes
+ }finally{clearTimeout(idle);clearTimeout(total);signal?.removeEventListener('abort',stop)}
 }
 function decrypt(bytes){
  return crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(0,12)},cryptoKey,bytes.slice(12))
@@ -117,11 +130,12 @@ async function unpack(path,signal){
    catch{await cache.delete(key).catch(()=>{})}
   }
   const get=async(url,s)=>{
-   const bytes=await fetchBytes(url,{},12000,s),plain=await decrypt(bytes)
+   const bytes=await fetchBytes(url,{},180000,s),plain=await decrypt(bytes)
    if(cache)cache.put(key,new Response(bytes)).catch(()=>{})
    return plain
   }
-  return raceHosts(s=>get(path,s),s=>get(rawBase+id,s),signal,1500)
+  try{return await get(path,signal)}
+  catch(e){if(signal?.aborted)throw e;return get(rawBase+id,signal)}
  })()
  inflight.set(id,job)
  try{
@@ -401,7 +415,10 @@ function warmNext(){
  warmTimer=setTimeout(()=>{
   if(document.hidden||active||imageQueue.length||toc.open||navigator.connection?.saveData)return
   for(const id of pages[index+1]?.ids||[]){
-   unpack(pathFor(id),scope.signal).catch(()=>{})
+   if(deck.lossless?.[id]){
+    const posterId=deck.previews?.[id]?.poster
+    if(posterId)unpack('./fast/'+posterId+'/0.bin',scope.signal).catch(()=>{})
+   }else unpack(pathFor(id),scope.signal).catch(()=>{})
   }
  },900)
 }
