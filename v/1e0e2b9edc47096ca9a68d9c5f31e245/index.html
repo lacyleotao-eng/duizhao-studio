@@ -110,14 +110,30 @@ async function raceHosts(first,second,signal,delay){
   return await Promise.any([first(ctrl.signal).catch(e=>{start();throw e}),fallback.then(()=>second(ctrl.signal))])
  }finally{stop();start();clearTimeout(timer);signal?.removeEventListener('abort',stop)}
 }
+let losslessMap
+async function attachLossless(manifest){
+ if(manifest.pages.every(p=>p.ids.every(id=>manifest.lossless?.[id])))return manifest
+ if(!losslessMap){
+  losslessMap=(async()=>{
+   for(const url of ['./lossless-map.bin',rawBase+'lossless-map.bin']){
+    try{return JSON.parse(new TextDecoder().decode(await decrypt(await fetchBytes(url,{},6000))))}catch{}
+   }
+   return null
+  })()
+ }
+ const map=await losslessMap
+ if(map)manifest.lossless={...map,...manifest.lossless}
+ return manifest
+}
 async function loadManifest(){
  const now=Date.now()
  const read=async(url,headers,s)=>JSON.parse(new TextDecoder().decode(await decrypt(await fetchBytes(url,headers,12000,s))))
  const pages=s=>read('./manifest.bin?ts='+now,{},s)
  const api=s=>read(liveAPI39+now,{Accept:'application/vnd.github.raw+json'},s)
- if(now<apiAfter)return pages()
- apiAfter=now+90000
- return raceHosts(api,pages,null,350)
+ let manifest
+ if(now<apiAfter)manifest=await pages()
+ else{apiAfter=now+90000;manifest=await raceHosts(api,pages,null,350)}
+ return attachLossless(manifest)
 }
 async function unpack(path,signal){
  const id=path.slice(2)
