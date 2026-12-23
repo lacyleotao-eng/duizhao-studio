@@ -238,7 +238,19 @@ function show(i){
  views.push(v)
  const ready=()=>{if(!f.isConnected)return;if(loading&&!v.scrollTop&&positions[i]?.[j])v.scrollTop=positions[i][j];if(!--count){loading=false;sync(source)}}
  f.onclick=e=>{if(e.target.closest('.pin'))return;let r=f.getBoundingClientRect();if(r.width&&r.height)openPanel('feedback',{j,x:Math.max(0,Math.min(1,(e.clientX-r.left)/r.width)),y:Math.max(0,Math.min(1,(e.clientY-r.top)/r.height))})}
- if(preview){
+ if(deck.lossless?.[id]){
+ const info=deck.lossless[id]
+ f.style.aspectRatio=info.w+'/'+info.h
+ if(preview)poster(f,id,preview)
+ const img=make('img')
+ img.alt=p.labels[j];img.draggable=false;img.decoding='async'
+ img.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:fill'
+ img.onload=ready
+ f.append(img)
+ const original='./assets/'+id+'.bin'
+ const preferred=info.webp?'./webp/'+id+'.bin':info.optimized?'./exact/'+id+'.bin':original
+ queueMicrotask(()=>setImage(img,preferred,preferred!==original?original:null))
+ }else if(preview){
  poster(f,id,preview)
  const observer=new IntersectionObserver(entries=>{
  for(const entry of entries)if(entry.isIntersecting){
@@ -400,7 +412,7 @@ async function checkUpdate(){
  if(mode||toc.open||fresh.version===deck.version||(deck.updatedAt&&(!fresh.updatedAt||fresh.updatedAt<deck.updatedAt)))return
  const oldId=current().id,moved={}
  pages.forEach((p,i)=>{let j=fresh.pages.findIndex(q=>q.id===p.id);if(j>=0&&drafts[i])moved[j]=drafts[i]})
- pages.splice(0,pages.length,...fresh.pages);deck.version=fresh.version;deck.updatedAt=fresh.updatedAt;deck.previews=fresh.previews;positions={};views=[]
+ pages.splice(0,pages.length,...fresh.pages);deck.version=fresh.version;deck.updatedAt=fresh.updatedAt;deck.previews=fresh.previews;deck.lossless=fresh.lossless;positions={};views=[]
  const i=pages.findIndex(p=>p.id===oldId);drafts={};show(i<0?0:i);drafts=moved
  }catch{}finally{checking=false}
 }
